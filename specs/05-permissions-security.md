@@ -60,6 +60,20 @@ L'admin peut :
 
 L'admin ne peut jamais lire le mot de passe actuel.
 
+Quand l'email est indisponible — domaine non vérifié, fournisseur en panne,
+compte sans adresse —, l'admin **génère un lien de réinitialisation** et le
+transmet par un autre canal. L'utilisateur choisit alors son mot de passe,
+l'admin ne le connaît pas, et le lien expire au bout de
+`PASSWORD_RESET_TIMEOUT`.
+
+Poser directement un mot de passe depuis la fiche reste possible, mais le fait
+connaître à l'admin et le laisse lisible aussi longtemps que la conversation
+qui le porte. Ce n'est le bon choix que si le lien ne peut pas être transmis.
+
+Tout changement de mot de passe **révoque les sessions existantes**, y compris
+celui posé depuis l'admin : un mot de passe changé qui n'invalide rien n'est
+pas un mot de passe changé.
+
 ## 5. Authentification
 
 Architecture recommandée :
