@@ -5,6 +5,7 @@ Les tests de permissions sont explicites : une entrée d'un autre compte ne doit
 identifiant.
 """
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -28,6 +29,14 @@ from nutrition.models import (
 from nutrition.services.goals import create_goal
 
 pytestmark = pytest.mark.django_db
+
+#: La journée que ces tests interrogent. Tout ce qui doit la précéder — un
+#: objectif, par exemple — s'ancre sur **elle**, jamais sur l'horloge : un
+#: objectif ouvert le 1er du mois courant précède le 25 août tant qu'on est en
+#: août, et plus jamais ensuite. Le test est alors vert pendant une semaine,
+#: puis faux sans que personne ne touche au code.
+JOUR = date(2026, 8, 25)
+JOUR_ISO = JOUR.isoformat()
 
 DIARY_URL = reverse("api-v1:diary:day")
 ENTRIES_URL = reverse("api-v1:diary:entry-create")
@@ -73,7 +82,7 @@ def client_for(user: User) -> APIClient:
 
 def payload(food, meal, **overrides) -> dict:
     return {
-        "date": "2026-08-25",
+        "date": JOUR_ISO,
         "meal_type_id": meal.id,
         "food_id": food.id,
         "quantity": "150",
@@ -86,7 +95,7 @@ def payload(food, meal, **overrides) -> dict:
 
 
 def test_une_journee_vide_liste_les_repas(auth_client):
-    response = auth_client.get(DIARY_URL, {"date": "2026-08-25"})
+    response = auth_client.get(DIARY_URL, {"date": JOUR_ISO})
 
     assert response.status_code == 200
     assert [meal["meal_type"]["name"] for meal in response.data["meals"]] == [
@@ -108,7 +117,7 @@ def test_une_date_invalide_est_refusee(auth_client):
 def test_la_journee_agrege_totaux_et_repas(auth_client, chicken, meal):
     auth_client.post(ENTRIES_URL, payload(chicken, meal))
 
-    response = auth_client.get(DIARY_URL, {"date": "2026-08-25"})
+    response = auth_client.get(DIARY_URL, {"date": JOUR_ISO})
 
     assert response.data["totals"]["energy_kcal"] == "288.000"
     section = next(item for item in response.data["meals"] if item["meal_type"]["id"] == meal.id)
@@ -123,11 +132,11 @@ def test_la_journee_expose_les_objectifs_et_le_restant(auth_client, active_user,
         protein_g=Decimal("150"),
         carbs_g=Decimal("200"),
         fat_g=Decimal("67"),
-        start_date=timezone.localdate().replace(day=1),
+        start_date=JOUR.replace(day=1),
     )
     auth_client.post(ENTRIES_URL, payload(chicken, meal))
 
-    response = auth_client.get(DIARY_URL, {"date": "2026-08-25"})
+    response = auth_client.get(DIARY_URL, {"date": JOUR_ISO})
 
     assert response.data["goals"] is not None
     assert Decimal(response.data["remaining"]["daily_calories"]) == Decimal("1712.000")
@@ -177,7 +186,7 @@ def test_un_ajout_rapide_ne_demande_que_des_calories(auth_client, meal):
     response = auth_client.post(
         ENTRIES_URL,
         {
-            "date": "2026-08-25",
+            "date": JOUR_ISO,
             "meal_type_id": meal.id,
             "entry_type": EntryType.QUICK_ADD,
             "energy_kcal": "250",
@@ -192,7 +201,7 @@ def test_un_ajout_rapide_ne_demande_que_des_calories(auth_client, meal):
 def test_un_ajout_rapide_sans_calories_est_refuse(auth_client, meal):
     response = auth_client.post(
         ENTRIES_URL,
-        {"date": "2026-08-25", "meal_type_id": meal.id, "entry_type": EntryType.QUICK_ADD},
+        {"date": JOUR_ISO, "meal_type_id": meal.id, "entry_type": EntryType.QUICK_ADD},
     )
 
     assert response.status_code == 400
