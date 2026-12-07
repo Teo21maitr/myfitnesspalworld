@@ -221,3 +221,119 @@ def test_action_dactivation_des_comptes(admin_client_mfp):
 
     pending.refresh_from_db()
     assert pending.status == UserStatus.ACTIVE
+
+
+# --- Recours quand l'email est indisponible -----------------------------------
+
+
+@pytest.fixture
+def membre(db) -> User:
+    return User.objects.create_user(
+        username="nico",
+        password="son-ancien-mot-de-passe-1",
+        status=UserStatus.ACTIVE,
+    )
+
+
+def _executer_action(client, action: str, user: User):
+    return client.post(
+        reverse("admin:accounts_user_changelist"),
+        {"action": action, "_selected_action": [str(user.pk)]},
+        follow=True,
+    )
+
+
+class TestLienDeReinitialisation:
+    """Transmettre un lien plutôt que choisir un mot de passe.
+
+    Quand l'email ne part pas — domaine non vérifié, fournisseur en panne,
+    compte sans adresse —, le seul recours restant était que l'administrateur
+    **choisisse** le mot de passe et le transmette. Il le connaîtrait alors, ce
+    que la spec 05 §4 refuse, et un mot de passe transmis reste lisible aussi
+    longtemps que la conversation qui le porte.
+    """
+
+    def test_le_lien_affiché_ouvre_vraiment_la_réinitialisation(self, admin_client_mfp, membre):
+        """La garde qui compte : un lien qui ne marche pas est pire que rien.
+
+        Il serait transmis, essayé, et l'utilisateur conclurait que son compte
+        est cassé.
+        """
+        client, _ = admin_client_mfp
+
+        response = _executer_action(client, "generate_reset_link", membre)
+
+        message = " ".join(str(m) for m in response.context["messages"])
+        assert "reinitialiser-mot-de-passe" in message
+
+        query = message.split("reinitialiser-mot-de-passe?")[1].split()[0]
+        params = dict(pair.split("=", 1) for pair in query.split("&"))
+
+        confirmation = client.post(
+            reverse("api-v1:auth:reset-password"),
+            {
+                "uid": params["uid"],
+                "token": params["token"],
+                "new_password": "un-nouveau-mot-de-passe-9",
+                "new_password_confirmation": "un-nouveau-mot-de-passe-9",
+            },
+            content_type="application/json",
+        )
+
+        assert confirmation.status_code == 200
+        membre.refresh_from_db()
+        assert membre.check_password("un-nouveau-mot-de-passe-9")
+
+    def test_générer_un_lien_ne_déconnecte_personne(self, admin_client_mfp, membre):
+        """Un acte préparatoire ne change rien tant qu'on ne s'en sert pas."""
+        client, _ = admin_client_mfp
+        version = membre.token_version
+
+        _executer_action(client, "generate_reset_link", membre)
+
+        membre.refresh_from_db()
+        assert membre.token_version == version
+        assert membre.check_password("son-ancien-mot-de-passe-1")
+
+
+class TestMotDePassePoséDepuisLAdmin:
+    """Tous les chemins révoquent les sessions. Celui-ci ne le faisait pas.
+
+    `set_password` se contente de hacher : un mot de passe changé depuis la
+    fiche laissait les anciennes sessions ouvertes. Un mot de passe changé qui
+    n'invalide rien n'est pas un mot de passe changé.
+    """
+
+    def _url(self, membre: User) -> str:
+        return reverse("admin:auth_user_password_change", args=[membre.pk]).replace(
+            "auth/user", "accounts/user"
+        )
+
+    def test_poser_un_mot_de_passe_révoque_les_sessions(self, admin_client_mfp, membre):
+        client, _ = admin_client_mfp
+        version = membre.token_version
+
+        response = client.post(
+            f"/admin/accounts/user/{membre.pk}/password/",
+            {"password1": "un-mot-de-passe-pose-9", "password2": "un-mot-de-passe-pose-9"},
+        )
+
+        assert response.status_code == 302
+        membre.refresh_from_db()
+        assert membre.token_version > version
+        assert membre.check_password("un-mot-de-passe-pose-9")
+
+    def test_une_saisie_invalide_ne_touche_à_rien(self, admin_client_mfp, membre):
+        """Deux mots de passe différents : le formulaire est re-rendu, pas suivi."""
+        client, _ = admin_client_mfp
+        version = membre.token_version
+
+        response = client.post(
+            f"/admin/accounts/user/{membre.pk}/password/",
+            {"password1": "un-mot-de-passe-pose-9", "password2": "pas-le-meme-9"},
+        )
+
+        assert response.status_code == 200
+        membre.refresh_from_db()
+        assert membre.token_version == version
+        assert membre.check_password("son-ancien-mot-de-passe-1")

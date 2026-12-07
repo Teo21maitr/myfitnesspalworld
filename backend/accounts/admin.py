@@ -7,6 +7,7 @@ peut jamais lire le mot de passe courant (spec 05 §4).
 
 from django.conf import settings
 from django.contrib import admin, messages
+from django.contrib.admin.utils import unquote
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import AdminUserCreationForm, UserChangeForm
 from django.contrib.auth.tokens import default_token_generator
@@ -222,4 +223,59 @@ class UserAdmin(BaseUserAdmin):
                 level=messages.WARNING,
             )
 
-    actions = ("activate_accounts", "suspend_accounts", "force_password_reset")
+    @admin.action(description="Générer un lien de réinitialisation")
+    def generate_reset_link(self, request, queryset) -> None:
+        """Affiche le lien au lieu de l'envoyer, pour le transmettre autrement.
+
+        L'email est le chemin normal, mais il peut être indisponible : domaine
+        non vérifié, fournisseur en panne, compte sans adresse. Sans ce recours
+        il ne resterait qu'à **choisir** le mot de passe de quelqu'un et le lui
+        transmettre — l'administrateur le connaîtrait alors, ce que la spec 05
+        §4 refuse, et un mot de passe transmis reste lisible dans la
+        conversation aussi longtemps qu'elle existe. Un lien expire et ne sert
+        qu'une fois.
+
+        Aucune session n'est révoquée ici : générer un lien est un acte
+        préparatoire, et qui ne s'en sert pas ne doit rien avoir changé. C'est
+        la réinitialisation elle-même qui révoque tout.
+        """
+        minutes = settings.PASSWORD_RESET_TIMEOUT // 60
+
+        for user in queryset:
+            uid = urlsafe_base64_encode(force_bytes(user.pk))
+            token = default_token_generator.make_token(user)
+            link = f"{settings.FRONTEND_URL}/reinitialiser-mot-de-passe?uid={uid}&token={token}"
+
+            self.message_user(
+                request,
+                f"{user.username} — lien à usage unique, valable {minutes} minutes : {link}",
+                level=messages.WARNING,
+            )
+
+    def user_change_password(self, request, id, form_url=""):
+        """Révoque les sessions quand un mot de passe est posé depuis l'admin.
+
+        Tous les autres chemins le font — suspension, réinitialisation forcée,
+        déconnexion globale, changement par l'utilisateur lui-même. Celui-ci ne
+        le faisait pas : `set_password` se contente de hacher. Un mot de passe
+        changé qui laisse les anciennes sessions ouvertes n'est pas un mot de
+        passe changé.
+
+        La redirection signale le succès ; un formulaire re-rendu signale une
+        erreur de saisie, et rien ne doit alors bouger.
+        """
+        response = super().user_change_password(request, id, form_url)
+
+        if request.method == "POST" and response.status_code == 302:
+            user = self.get_object(request, unquote(id))
+            if user is not None:
+                revoke_all_sessions(user)
+
+        return response
+
+    actions = (
+        "activate_accounts",
+        "suspend_accounts",
+        "force_password_reset",
+        "generate_reset_link",
+    )
