@@ -146,7 +146,12 @@ jobs:
       E2E_S3_ENDPOINT_URL: http://127.0.0.1:9002
       E2E_S3_PUBLIC_ENDPOINT_URL: http://localhost:9002
       E2E_S3_BUCKET_NAME: mfp-photos
-      MINIO_IMAGE: minio/minio:RELEASE.2025-04-22T22-12-26Z
+      # `minio/minio` a disparu de Docker Hub : le dépôt entier, pas seulement
+      # ce tag. Une image épinglée ne protège donc pas de tout — elle protège
+      # d'un changement de contenu, pas d'un retrait. Celle-ci est le même
+      # MinIO, republié par Bitnami, et elle a son propre point d'entrée : pas
+      # d'argument `server /data`.
+      MINIO_IMAGE: bitnamilegacy/minio:2025.7.23-debian-12-r5
 
     steps:
       - uses: actions/checkout@v7
@@ -172,7 +177,7 @@ jobs:
           docker run -d --name minio -p 9002:9000 \
             -e MINIO_ROOT_USER=mfp-local \
             -e MINIO_ROOT_PASSWORD=mfp-local-secret \
-            "$MINIO_IMAGE" server /data
+            "$MINIO_IMAGE"
 
           for attempt in $(seq 1 30); do
             if curl -sf http://localhost:9002/minio/health/live > /dev/null; then

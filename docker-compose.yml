@@ -64,18 +64,24 @@ services:
     # Stockage objet S3-compatible, pour développer et éprouver les photos de
     # progression sans dépendre d'un fournisseur (spec 09 §17). Le seau est
     # créé au démarrage par `createbuckets`, et reste privé.
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-    command: server /data --console-address ":9001"
+    #
+    # `minio/minio` a disparu de Docker Hub — le dépôt entier. Épingler un tag
+    # protège d'un changement de contenu, pas d'un retrait. Voici le même
+    # MinIO republié par Bitnami ; son point d'entrée lance le serveur
+    # lui-même, d'où l'absence de `command`.
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-mfp-local}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-mfp-local-secret}
     ports:
+      # Pas de console : les versions récentes de MinIO ne l'embarquent plus,
+      # et aucune variable ne la ramène. `mc` est dans l'image pour inspecter.
       - "${MINIO_PORT:-9002}:9000"
-      - "${MINIO_CONSOLE_PORT:-9003}:9001"
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      # `mc ready` exigerait un alias configuré ; l'endpoint de santé, non.
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -83,7 +89,9 @@ services:
   createbuckets:
     # Conteneur éphémère : crée le seau puis s'arrête. Aucune politique
     # publique n'est posée — c'est tout l'intérêt.
-    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    # `minio/mc` a disparu avec le reste. L'image du serveur embarque le
+    # client : une image de moins à tirer, et plus de dépendance retirée.
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     depends_on:
       minio:
         condition: service_healthy
