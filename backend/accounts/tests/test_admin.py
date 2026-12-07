@@ -337,3 +337,114 @@ class TestMotDePassePoséDepuisLAdmin:
         membre.refresh_from_db()
         assert membre.token_version == version
         assert membre.check_password("son-ancien-mot-de-passe-1")
+
+
+class TestForcerLaReinitialisationQuandLEmailEchoue:
+    """Un envoi raté ne doit jamais s'annoncer comme réussi.
+
+    L'action révoque les sessions **avant** de tenter l'email. Si l'envoi
+    échoue et qu'on annonce « lien envoyé », l'administrateur croit l'affaire
+    réglée pendant que l'utilisateur vient d'être déconnecté sans aucun moyen
+    de revenir. C'est arrivé en production.
+    """
+
+    def test_un_envoi_en_echec_est_annoncé_comme_tel(self, admin_client_mfp, membre, settings):
+        client, _ = admin_client_mfp
+        membre.email = "nico@example.com"
+        membre.save(update_fields=["email"])
+        # Un backend qui lève à chaque envoi : la panne du fournisseur, vue du
+        # code appelant.
+        settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+
+        from unittest.mock import patch
+
+        with patch("django.core.mail.EmailMultiAlternatives.send", side_effect=OSError("panne")):
+            response = _executer_action(client, "force_password_reset", membre)
+
+        message = " ".join(str(m) for m in response.context["messages"])
+        assert "n'ont pas pu être envoyés" in message
+        assert "lien(s) de réinitialisation envoyé(s)" not in message
+        # Le message doit nommer le recours : l'utilisateur est déjà dehors.
+        assert "Générer un lien" in message
+
+    def test_un_envoi_réussi_reste_annoncé_comme_réussi(self, admin_client_mfp, membre, settings):
+        client, _ = admin_client_mfp
+        membre.email = "nico@example.com"
+        membre.save(update_fields=["email"])
+        settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+
+        response = _executer_action(client, "force_password_reset", membre)
+
+        message = " ".join(str(m) for m in response.context["messages"])
+        assert "1 lien(s) de réinitialisation envoyé(s)" in message
+        assert "n'ont pas pu être envoyés" not in message
+
+
+class TestApresUneReinitialisationForceeQuiAEchoue:
+    """La séquence réellement vécue en production, bout à bout.
+
+    L'administrateur force la réinitialisation ; les sessions sautent, l'email
+    n'arrive pas, l'utilisateur est dehors. Il reste alors à lui transmettre un
+    lien — encore faut-il que ce lien fonctionne **après** ce qui vient de se
+    passer.
+
+    Il fonctionne, et pour une raison qu'il vaut mieux vérifier que supposer :
+    le compte ayant une adresse, `set_unusable_password` n'a pas été appelé, et
+    la révocation ne touche que `token_version`. Le jeton de Django dérive du
+    hash du mot de passe, de `last_login` et de l'identifiant — aucun des trois
+    n'a changé.
+    """
+
+    def test_un_lien_généré_après_coup_ouvre_toujours_la_réinitialisation(
+        self, admin_client_mfp, membre, settings
+    ):
+        from unittest.mock import patch
+
+        client, _ = admin_client_mfp
+        membre.email = "nico@example.com"
+        membre.save(update_fields=["email"])
+        settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+
+        with patch("django.core.mail.EmailMultiAlternatives.send", side_effect=OSError("panne")):
+            _executer_action(client, "force_password_reset", membre)
+
+        membre.refresh_from_db()
+        # Le compte a une adresse : son mot de passe n'a pas été rendu
+        # inutilisable, seules les sessions ont sauté.
+        assert membre.has_usable_password()
+
+        response = _executer_action(client, "generate_reset_link", membre)
+        message = " ".join(str(m) for m in response.context["messages"])
+        query = message.split("reinitialiser-mot-de-passe?")[1].split()[0]
+        params = dict(pair.split("=", 1) for pair in query.split("&"))
+
+        confirmation = client.post(
+            reverse("api-v1:auth:reset-password"),
+            {
+                "uid": params["uid"],
+                "token": params["token"],
+                "new_password": "le-mot-de-passe-retrouve-7",
+                "new_password_confirmation": "le-mot-de-passe-retrouve-7",
+            },
+            content_type="application/json",
+        )
+
+        assert confirmation.status_code == 200
+        membre.refresh_from_db()
+        assert membre.check_password("le-mot-de-passe-retrouve-7")
+
+    def test_un_compte_sans_email_a_bien_son_mot_de_passe_neutralisé(
+        self, admin_client_mfp, membre
+    ):
+        """L'autre branche, pour que la distinction reste vérifiée.
+
+        Sans adresse, aucun lien n'est possible : le mot de passe est rendu
+        inutilisable et l'administrateur doit en poser un depuis la fiche.
+        """
+        client, _ = admin_client_mfp
+        assert not membre.email
+
+        _executer_action(client, "force_password_reset", membre)
+
+        membre.refresh_from_db()
+        assert not membre.has_usable_password()

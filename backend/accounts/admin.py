@@ -20,6 +20,7 @@ from accounts.services.registration import (
     reject_registration_request,
 )
 from accounts.services.sessions import revoke_all_sessions
+from notifications.models import EmailStatus
 from notifications.services.email import send_password_reset_email
 
 from .models import RegistrationRequest, User, UserProfile, UserSettings, UserStatus
@@ -195,7 +196,7 @@ class UserAdmin(BaseUserAdmin):
         soit celui-ci reçoit un lien, soit il doit contacter l'administrateur
         qui utilisera le formulaire de mot de passe de l'admin.
         """
-        emailed, blocked = 0, 0
+        emailed, failed, blocked = 0, 0, 0
 
         for user in queryset:
             revoke_all_sessions(user)
@@ -203,11 +204,18 @@ class UserAdmin(BaseUserAdmin):
             if user.email:
                 uid = urlsafe_base64_encode(force_bytes(user.pk))
                 token = default_token_generator.make_token(user)
-                send_password_reset_email(
+                log = send_password_reset_email(
                     user,
                     f"{settings.FRONTEND_URL}/reinitialiser-mot-de-passe?uid={uid}&token={token}",
                 )
-                emailed += 1
+                # Le compteur suit ce que l'envoi a **rendu**, pas le fait de
+                # l'avoir tenté. Annoncer « envoyé » sur un échec laisse
+                # l'administrateur croire l'affaire réglée pendant que
+                # l'utilisateur, lui, vient d'être déconnecté sans recours.
+                if log is not None and log.status == EmailStatus.SENT:
+                    emailed += 1
+                else:
+                    failed += 1
             else:
                 user.set_unusable_password()
                 user.save(update_fields=["password", "updated_at"])
@@ -215,6 +223,15 @@ class UserAdmin(BaseUserAdmin):
 
         if emailed:
             self.message_user(request, f"{emailed} lien(s) de réinitialisation envoyé(s).")
+        if failed:
+            self.message_user(
+                request,
+                f"{failed} email(s) n'ont pas pu être envoyés, alors que les sessions "
+                "sont déjà révoquées : ces comptes ne peuvent plus se connecter. "
+                "Employez « Générer un lien de réinitialisation » et transmettez-le "
+                "par un autre canal.",
+                level=messages.ERROR,
+            )
         if blocked:
             self.message_user(
                 request,
